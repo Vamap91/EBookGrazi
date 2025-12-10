@@ -34,6 +34,29 @@ def limitar_tabela(df: pd.DataFrame, max_rows: int = 30, max_cols: int = 15) -> 
     return df_lim
 
 
+def montar_prompt(sheet_name: str, tabela_resumo: str) -> str:
+    linhas = [
+        "Você é um escritor profissional de eBooks em português.",
+        "",
+        f"Crie um capítulo de livro baseado no conteúdo da aba '{sheet_name}' de um arquivo Excel.",
+        "",
+        "Use as seguintes informações estruturadas como base (linhas e colunas da planilha):",
+        "",
+        "```text",
+        tabela_resumo or "[SEM DADOS TABULARES NESTA ABA]",
+        "```",
+        "",
+        "Regras:",
+        "- Escreva em tom didático e envolvente.",
+        "- Explique o que esses dados significam na prática, como se fosse um livro.",
+        "- Organize o texto com título e subtítulos, mas sem usar marcação Markdown.",
+        "- Não repita a tabela nem use formato de lista; escreva em parágrafos corridos.",
+        "- Linguagem direcionada a leitores leigos, sem exagerar em termos técnicos.",
+        "- Mantenha um tamanho próximo de 2 a 3 páginas A4, mas sem citar páginas no texto.",
+    ]
+    return "\n".join(linhas)
+
+
 def main():
     st.title("📘 Gerador de eBook a partir de Excel")
     st.write(
@@ -111,13 +134,72 @@ def main():
                     df_lim = limitar_tabela(df)
                     tabela_resumo = df_lim.to_string(index=False)
 
-                # Prompt para geração do capítulo
-                prompt = f"""
-Você é um escritor profissional de eBooks em português.
+                # Monta o prompt sem usar aspas triplas
+                prompt = montar_prompt(sheet_name, tabela_resumo)
 
-Crie um capítulo de livro baseado no conteúdo da aba '{sheet_name}' de um arquivo Excel.
+                # Chamada à OpenAI para gerar o texto do capítulo
+                with st.spinner(f"Gerando texto da aba {sheet_name} com a OpenAI..."):
+                    try:
+                        response = client.responses.create(
+                            model="gpt-4.1-mini",
+                            input=prompt,
+                        )
+                        if hasattr(response, "output_text"):
+                            chapter_text = response.output_text
+                        else:
+                            chapter_text = str(response)
+                    except Exception as e:
+                        chapter_text = (
+                            f"[Falha ao gerar capítulo para a aba {sheet_name}: {e}]"
+                        )
 
-Use as seguintes informações estruturadas como base (linhas e colunas da planilha):
+                # Nova página + título da aba no eBook
+                document.add_page_break()
+                document.add_heading(sheet_name, level=1)
 
-```text
-{tabela_resumo}
+                # Adiciona o texto gerado como parágrafos
+                for paragraph in chapter_text.split("\n"):
+                    if paragraph.strip():
+                        document.add_paragraph(paragraph.strip())
+
+                # Opcional: adiciona um resumo da tabela (amostra) como texto bruto
+                if tabela_resumo:
+                    document.add_paragraph("")
+                    document.add_paragraph(
+                        "Resumo tabular (amostra dos dados da planilha):"
+                    )
+                    document.add_paragraph(tabela_resumo)
+
+                # Adiciona imagens da aba, se existirem
+                if images:
+                    document.add_paragraph("")
+                    document.add_paragraph("Imagens desta aba:")
+                    for img in images:
+                        try:
+                            img_bytes = img._data()
+                            image_stream = BytesIO(img_bytes)
+                            document.add_picture(image_stream, width=Inches(5))
+                        except Exception as e:
+                            document.add_paragraph(
+                                f"[Não foi possível inserir uma imagem desta aba: {e}]"
+                            )
+
+            # Salva o eBook em memória e oferece para download
+            output_buffer = BytesIO()
+            document.save(output_buffer)
+            output_buffer.seek(0)
+
+            st.success("✅ eBook gerado com sucesso!")
+            st.download_button(
+                label="📥 Baixar eBook (.docx)",
+                data=output_buffer,
+                file_name=f"ebook_{excel_name}.docx",
+                mime=(
+                    "application/vnd.openxmlformats-officedocument."
+                    "wordprocessingml.document"
+                ),
+            )
+
+
+if __name__ == "__main__":
+    main()
