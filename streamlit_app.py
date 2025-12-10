@@ -6,6 +6,7 @@ from openpyxl import load_workbook
 from docx import Document
 from docx.shared import Inches
 from openai import OpenAI
+from PIL import Image as PILImage
 
 
 st.set_page_config(
@@ -13,6 +14,8 @@ st.set_page_config(
     page_icon="📘",
     layout="centered",
 )
+
+EMU_PER_INCH = 914400  # unidade interna usada pelo Word
 
 
 def limitar_tabela(df: pd.DataFrame, max_rows: int = 30, max_cols: int = 15) -> pd.DataFrame:
@@ -57,13 +60,43 @@ def montar_prompt(sheet_name: str, tabela_resumo: str) -> str:
     return "\n".join(linhas)
 
 
+def adicionar_imagem_redimensionada(document: Document, img_bytes: bytes, max_width_inches: float) -> None:
+    """
+    Adiciona uma imagem ao documento, redimensionando para caber na largura máxima
+    do conteúdo da página, mantendo a proporção.
+    """
+    stream = BytesIO(img_bytes)
+
+    try:
+        img = PILImage.open(stream)
+        w_px, h_px = img.size
+        # Pega o DPI, se existir, senão assume 96
+        dpi = img.info.get("dpi", (96, 96))[0] or 96
+        original_width_in = w_px / dpi
+
+        # Limita à largura máxima da página
+        if original_width_in > max_width_inches:
+            target_width_in = max_width_inches
+        else:
+            target_width_in = original_width_in
+
+    except Exception:
+        # Se der qualquer problema ao ler com PIL, usa a largura máxima direto
+        target_width_in = max_width_inches
+
+    # Volta o ponteiro pro início antes de mandar pro python-docx
+    stream.seek(0)
+    document.add_picture(stream, width=Inches(target_width_in))
+
+
 def main():
     st.title("📘 Gerador de eBook a partir de Excel")
     st.write(
         """
         Envie um arquivo Excel (`.xlsx` ou `.xlsm`) e gere um eBook em **.docx**
         com um capítulo para cada aba, usando a OpenAI para transformar as tabelas
-        em texto de livro. Imagens presentes nas abas serão adicionadas como figuras.
+        em texto de livro. Imagens presentes nas abas serão adicionadas como figuras,
+        ajustadas automaticamente ao tamanho da página.
         """
     )
 
@@ -109,6 +142,11 @@ def main():
                 "Este eBook foi gerado automaticamente a partir das abas do arquivo Excel anexado."
             )
 
+            # Calcula largura máxima útil da página (descontando margens)
+            section = document.sections[0]
+            page_width_emu = section.page_width - section.left_margin - section.right_margin
+            max_width_inches = page_width_emu / EMU_PER_INCH
+
             # Percorre todas as abas da planilha
             for sheet_name in wb.sheetnames:
                 ws = wb[sheet_name]
@@ -134,7 +172,7 @@ def main():
                     df_lim = limitar_tabela(df)
                     tabela_resumo = df_lim.to_string(index=False)
 
-                # Monta o prompt sem usar aspas triplas
+                # Monta o prompt
                 prompt = montar_prompt(sheet_name, tabela_resumo)
 
                 # Chamada à OpenAI para gerar o texto do capítulo
@@ -170,15 +208,16 @@ def main():
                     )
                     document.add_paragraph(tabela_resumo)
 
-                # Adiciona imagens da aba, se existirem
+                # Adiciona imagens da aba, se existirem, já redimensionadas
                 if images:
                     document.add_paragraph("")
                     document.add_paragraph("Imagens desta aba:")
                     for img in images:
                         try:
                             img_bytes = img._data()
-                            image_stream = BytesIO(img_bytes)
-                            document.add_picture(image_stream, width=Inches(5))
+                            adicionar_imagem_redimensionada(
+                                document, img_bytes, max_width_inches
+                            )
                         except Exception as e:
                             document.add_paragraph(
                                 f"[Não foi possível inserir uma imagem desta aba: {e}]"
